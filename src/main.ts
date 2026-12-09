@@ -8,7 +8,7 @@ import {
   editingCallout, editingNode, editingTitle, endTextFit, fitText, isEmptyCallout, isLoneCentral, moveBoundary, moveNode, navigate, newMap, newMapFromOutline, noteMarks, noteOf, onlyMap,
   outlineMarkdown, pasteOutline, promote, setNote,
   relayout, resetAll, resetLayout, selectedBadge, selectedBoundary, selectedCallout, selectedEnds, selectedNode, selectedNodes, selectedTopics, setStructure, setTheme,
-  branchSettingsOf, layoutOf, resetBranchStyle, setBranchSettings, startTextFit, TextFit, toggleAutoAlign, toggleFold, toggleHighlight, topicState, unfold,
+  branchSettingsOf, layoutOf, resetBranchStyle, setBranchSettings, setNodeAppearance, startTextFit, TextFit, toggleAutoAlign, toggleFold, toggleHighlight, topicState, unfold,
 } from "./actions";
 import {
   DEFAULT_SHORTCUTS, KEY_ACTIONS, KeyAction, SHORTCUT_GROUPS, ShortcutInfo, Shortcuts, conflicts, formatShortcut, formatShortcuts, matchesShortcut, mergeShortcuts,
@@ -16,6 +16,7 @@ import {
 } from "./keys";
 import { AppState, El, ExcalidrawAPI, ExcalidrawView, VIEW_TYPE_EXCALIDRAW, isExcalidrawView } from "./excalidraw";
 import { KEY, STRUCTURES, Structure, calloutData, isStructure, nodeData, titleData } from "./model";
+import { NODE_BORDER_STYLES, NODE_BORDER_WIDTHS, NODE_FILL_STYLES, NODE_OUTLINES, NodeAppearance, NodeBorderStyle, NodeBorderWidth, NodeFillStyle, NodeOutline, normalizeAppearance, normalizeHexColor } from "./appearance";
 import { MODE, MODE_KEY, Owner, isAlone, ownerOf, register } from "./mode";
 import { BRANCH_ENDS, BRANCH_LINE_STYLES, BRANCH_PATHS, BRANCH_WIDTHS, BranchEnd, BranchPath, BranchSettings, LegacyBranchWidth, normalizeBranchSettings } from "./branches";
 import { PLAIN, offer, withdraw } from "./chooser";
@@ -649,6 +650,7 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
       calloutable: !!node && canAddCallout(s.view, node.id),
       noted: !!node && !!noteOf(s.view, node.id),
       ...highlightState(s.view, editing ? [editing.id] : selectedTopics(s.view).map((n) => n.id)),
+      appearance: !!node,
       ...t,
       canDeleteRoot: this.settings.allowDeleteCentralTopic || (!!node && isLoneCentral(s.view, node.id)),
       paused: this.paused,
@@ -692,6 +694,19 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
   /** Lets the user pick a theme for the node's map. */
   private chooseTheme(view: ExcalidrawView, nodeId: string) {
     new ThemeModal(this.app, layoutOf(view, nodeId)?.theme ?? null, (t) => setTheme(view, nodeId, t)).open();
+  }
+
+  /** Opens the Chinese shape editor for one selected node. */
+  private chooseAppearance(view: ExcalidrawView, nodeId: string) {
+    const el = view.excalidrawAPI?.getSceneElements().find((x) => x.id === nodeId);
+    const data = nodeData(el);
+    if (!el || !data) return;
+    const colors = colorsOf(layoutOf(view, nodeId)?.theme ?? this.settings.theme);
+    const palette = [
+      colors.central.fill, colors.central.border, colors.central.text, colors.topicText,
+      ...colors.branches.flatMap((b) => [b.fill, b.stroke]),
+    ];
+    new NodeAppearanceModal(this.app, el, normalizeAppearance(data.appearance), [...new Set(palette)], (value) => setNodeAppearance(view, nodeId, value)).open();
   }
 
   /** Opens the Chinese branch-style editor for a map. */
@@ -878,6 +893,7 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
       resetAll: () => resetAll(view, selectedNode(view)?.id),
       setStructure: (st) => this.runOnMap(view, (id) => setStructure(view, id, st)),
       setTheme: (t) => this.runOnMap(view, (id) => setTheme(view, id, t)),
+      editAppearance: () => this.runOnNode(view, (id) => this.chooseAppearance(view, id)),
       editBranchSettings: () => this.runOnMap(view, (id) => this.chooseBranchSettings(view, id)),
       toggleAutoAlign: () => this.runOnMap(view, (id) => toggleAutoAlign(view, id)),
       togglePause: () => this.togglePause(),
@@ -1072,6 +1088,157 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
 
 /** Whether a drawing has anything of a mind map in it. */
 const hasOwnElements = (els: readonly El[]): boolean => els.some((e) => !e.isDeleted && !!e.customData?.[KEY]);
+
+class NodeAppearanceModal extends Modal {
+  private value: NodeAppearance;
+  private readonly colors: string[];
+  private colorText: Record<"fillColor" | "borderColor", string>;
+  private widthText: string;
+
+  constructor(
+    app: App,
+    private readonly element: El,
+    initial: NodeAppearance,
+    palette: string[],
+    private readonly apply: (value: NodeAppearance) => void,
+  ) {
+    super(app);
+    const shape: NodeOutline = initial.outline ?? (element.type === "ellipse" ? "ellipse" : element.type === "diamond" ? "diamond" : element.roundness ? "roundedRectangle" : "rectangle");
+    const fill: NodeFillStyle = initial.fillStyle ?? (element.backgroundColor === "transparent" ? "none" : ["hachure", "cross-hatch", "zigzag"].includes(element.fillStyle ?? "") ? element.fillStyle as NodeFillStyle : "solid");
+    const line: NodeBorderStyle = initial.borderStyle ?? (element.strokeColor === "transparent" ? "none" : element.roughness > 0 ? element.strokeStyle === "dashed" ? "handDrawnDashed" : "handDrawn" : element.strokeStyle === "dashed" ? "dashed" : "solid");
+    this.value = {
+      ...initial,
+      outline: shape,
+      fillStyle: fill,
+      fillColor: initial.fillColor ?? normalizeHexColor(element.backgroundColor) ?? palette[0] ?? "#ffffff",
+      borderStyle: line,
+      borderColor: initial.borderColor ?? normalizeHexColor(element.strokeColor) ?? palette[1] ?? "#1e1e1e",
+      borderWidth: initial.borderWidth ?? "auto",
+    };
+    this.colors = palette.map((c) => normalizeHexColor(c)).filter((c): c is string => !!c);
+    this.colorText = { fillColor: this.value.fillColor!, borderColor: this.value.borderColor! };
+    this.widthText = this.value.fixedWidth?.toString() ?? "";
+  }
+
+  onOpen() {
+    this.setTitle("形状");
+    this.modalEl.addClass("mm-shape-modal");
+    this.contentEl.createEl("p", { text: "设置当前主题节点的轮廓、填充、边框与宽度。颜色支持主题色板和十六进制/rgb。" });
+    this.contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "受 Excalidraw 节点容器能力限制：六边形、平行四边形、云朵、括号、下划线和渐变填充暂不可用；胶囊形以椭圆节点实现。",
+    });
+
+    this.dropdown<NodeOutline>("形状轮廓", NODE_OUTLINES, this.value.outline!, (v) => (this.value.outline = v), [
+      ["hexagon", "六边形（当前不可用）"], ["parallelogram", "平行四边形（当前不可用）"],
+      ["cloud", "云朵形（当前不可用）"], ["brace", "括号（当前不可用）"], ["underline", "下划线（当前不可用）"],
+    ]);
+    this.dropdown<NodeFillStyle>("填充样式", NODE_FILL_STYLES, this.value.fillStyle!, (v) => (this.value.fillStyle = v), [["gradient", "渐变填充（当前不可用）"]]);
+    this.colorSetting("填充颜色", "fillColor");
+    this.dropdown<NodeBorderStyle>("边框线型", NODE_BORDER_STYLES, this.value.borderStyle!, (v) => (this.value.borderStyle = v));
+    this.colorSetting("边框颜色", "borderColor");
+    this.dropdown<NodeBorderWidth>("边框粗细", NODE_BORDER_WIDTHS, this.value.borderWidth!, (v) => (this.value.borderWidth = v));
+
+    const width = new Setting(this.contentEl).setName("宽度").setDesc("固定宽度，单位 px；留空则使用文字自适应宽度。");
+    width.addText((t) => {
+      t.setPlaceholder("自动").setValue(this.widthText).onChange((v) => (this.widthText = v.trim()));
+      t.inputEl.type = "number";
+      t.inputEl.min = "40";
+      t.inputEl.max = "2000";
+      t.inputEl.step = "1";
+      t.inputEl.setAttr("aria-label", "固定宽度（PX）");
+    });
+
+    new Setting(this.contentEl)
+      .addButton((b) => b.setButtonText("取消").onClick(() => this.close()))
+      .addButton((b) => b.setButtonText("适应文字").onClick(() => {
+        delete this.value.fixedWidth;
+        this.widthText = "";
+        this.applyAndClose();
+      }))
+      .addButton((b) => b.setButtonText("应用").setCta().onClick(() => this.submit()));
+  }
+
+  private dropdown<T extends string>(name: string, options: Record<T, string>, current: T, change: (value: T) => void, disabled: [string, string][] = []) {
+    const setting = new Setting(this.contentEl).setName(name);
+    setting.addDropdown((d) => {
+      for (const value of Object.keys(options) as T[]) d.addOption(value, options[value]);
+      for (const [value, label] of disabled) {
+        d.addOption(value, label);
+        const option = d.selectEl.querySelector<HTMLOptionElement>(`option[value="${value}"]`);
+        if (option) option.disabled = true;
+      }
+      d.setValue(current).onChange((value) => {
+        if (Object.prototype.hasOwnProperty.call(options, value)) change(value as T);
+      });
+    });
+  }
+
+  private colorSetting(name: string, key: "fillColor" | "borderColor") {
+    const current = this.colorText[key];
+    const setting = new Setting(this.contentEl).setName(name).setDesc("可选择主题色，或输入 #rrggbb / rgb(r, g, b)。");
+    let picker: { setValue(value: string): unknown } | null = null;
+    let hex: { setValue(value: string): unknown } | null = null;
+    const set = (value: string, sync = false) => {
+      this.colorText[key] = value;
+      const normalized = normalizeHexColor(value);
+      if (normalized) this.value[key] = normalized;
+      if (sync) {
+        picker?.setValue(normalized ?? value);
+        hex?.setValue(value);
+      }
+    };
+    setting.addDropdown((d) => {
+      d.addOption("custom", "自定义颜色");
+      for (let i = 0; i < this.colors.length; i++) d.addOption(`theme-${i}`, `主题色 ${i + 1}（${this.colors[i]}）`);
+      const match = this.colors.indexOf(normalizeHexColor(current) ?? "");
+      d.setValue(match >= 0 ? `theme-${match}` : "custom").onChange((v) => {
+        if (v.startsWith("theme-")) {
+          const color = this.colors[Number(v.slice(6))];
+          if (color) set(color, true);
+        }
+      });
+    });
+    setting.addColorPicker((p) => {
+      picker = p;
+      p.setValue(normalizeHexColor(current) ?? "#ffffff").onChange((v) => set(v, true));
+    });
+    setting.addText((t) => {
+      hex = t;
+      t.setPlaceholder("十六进制颜色").setValue(current).onChange((v) => set(v));
+      t.inputEl.setAttr("aria-label", `${name} HEX/RGB`);
+    });
+  }
+
+  private submit() {
+    if (this.widthText) {
+      const width = Number(this.widthText);
+      if (!Number.isFinite(width) || width < 40 || width > 2000) {
+        new Notice("宽度请输入 40–2000 px 之间的数值。");
+        return;
+      }
+      this.value.fixedWidth = Math.round(width);
+    } else delete this.value.fixedWidth;
+    for (const key of ["fillColor", "borderColor"] as const) {
+      const color = normalizeHexColor(this.colorText[key]);
+      if (!color) {
+        new Notice("颜色格式无效，请输入十六进制或 rgb 颜色。");
+        return;
+      }
+      this.value[key] = color;
+    }
+    this.applyAndClose();
+  }
+
+  private applyAndClose() {
+    this.apply(normalizeAppearance(this.value));
+    this.close();
+  }
+
+  onClose() {
+    this.contentEl.empty();
+  }
+}
 
 /** Branch style controls use Obsidian's native Setting dropdowns so every option is directly selectable. */
 class BranchSettingsModal extends Modal {

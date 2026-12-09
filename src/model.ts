@@ -1,4 +1,5 @@
 import type { El } from "./excalidraw";
+import type { NodeAppearance } from "./appearance";
 import type { BranchSettings } from "./branches";
 import type { LBoundary, LNode, Side } from "./layout";
 
@@ -63,6 +64,7 @@ export interface NodeData {
   structure?: Structure; // central topic only, free when not set: maps made before there were structures
   autoAlign?: boolean; // central topic only: no topic keeps a manual position; off when not set, as in maps made before
   theme?: string; // central topic only: the colors of the map, custom (from the settings) when not set
+  appearance?: NodeAppearance; // per-topic shape, fill, border and optional fixed width
   branchStyle?: BranchSettings; // central topic only: how parent-child connectors are drawn
   summary?: string[]; // summary topic: ids of the siblings it spans, the range runs from the first to the last still present
   folded?: boolean; // subtopics, summaries and boundaries are hidden

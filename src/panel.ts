@@ -25,6 +25,7 @@ export interface PanelActions {
   resetAll: () => void;
   setStructure: (s: Structure) => void;
   setTheme: (t: Theme) => void;
+  editAppearance: () => void;
   editBranchSettings: () => void;
   toggleAutoAlign: () => void;
   togglePause: () => void;
@@ -44,6 +45,7 @@ export interface PanelState {
   noted: boolean; // the selected node has a note, to edit instead of adding one
   highlightable: boolean; // a selected topic, other than a central one, can be highlighted
   highlighted: boolean; // all the selected topics that can be highlighted are
+  appearance: boolean; // a single mind-map node is selected or being edited
   foldable: boolean; // that node can be collapsed or expanded
   collapsed: boolean; // that node is collapsed
   promote: boolean; // that node can be promoted to its parent's level
@@ -86,7 +88,7 @@ export function themeTitle(t: Theme): DocumentFragment {
 
 type Key =
   | "newMap" | "child" | "sibling" | "summary" | "boundary" | "relation" | "callout" | "note" | "highlight" | "edit" | "remove"
-  | "copy" | "paste" | "duplicate" | "promote" | "demote" | "fold" | "layout" | "theme" | "branches" | "pause" | "more";
+  | "copy" | "paste" | "duplicate" | "promote" | "demote" | "fold" | "layout" | "theme" | "appearance" | "branches" | "pause" | "more";
 
 /**
  * Floating control bar docked on an Excalidraw view. On desktop every action has its button; on phones and tablets
@@ -149,6 +151,7 @@ export class FloatingPanel {
     button(gl, "demote", "indent-increase", level("Demote under the topic above", "away from"), a.demote);
     const g4 = group();
     button(g4, "fold", "chevrons-down-up", () => withHint(this.state?.collapsed ? "Expand" : "Collapse", a.shortcut("toggleFold")), a.toggleFold);
+    button(g4, "appearance", "shapes", "形状设置（轮廓、填充、边框和宽度）", a.editAppearance);
     button(g4, "branches", "git-branch", "分支设置（连接路径、线型、终点、粗细与颜色）", a.editBranchSettings);
     button(g4, "layout", "sliders-horizontal", "画布结构和自动对齐设置", (b) => {
       const menu = new Menu();
@@ -218,6 +221,7 @@ export class FloatingPanel {
     item("Add callout", "message-square", !!s?.calloutable, a.addCallout);
     item(s?.noted ? "Edit note" : "Add note", "sticky-note", !!s?.node, a.editNote);
     item(s?.highlighted ? "Remove highlight" : "Highlight", "highlighter", !!s?.highlightable, a.toggleHighlight);
+    item("形状设置", "shapes", !!s?.appearance, a.editAppearance);
     item("分支设置", "git-branch", !!s?.layout, a.editBranchSettings);
     menu.addSeparator();
     item("Promote to the parent's level", "indent-decrease", !!s?.promote, a.promote);

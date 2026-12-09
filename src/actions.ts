@@ -1,4 +1,5 @@
 import { Notice } from "obsidian";
+import { NodeAppearance, NodeBorderWidth, NodeOutline, normalizeAppearance } from "./appearance";
 import { BranchSettings, DEFAULT_BRANCH_SETTINGS, branchGeometry, branchLineProperties, branchSettingsFromData, normalizeBranchSettings, stripBranchSettings } from "./branches";
 import { Binding, El, ExcalidrawAutomate, ExcalidrawView, SceneTx, getEA } from "./excalidraw";
 import {
@@ -237,7 +238,7 @@ export function commitEditing(view: ExcalidrawView): boolean {
  */
 export interface TextFit {
   textId: string; // the text element being edited
-  topic: { id: string; root: string; pad: { padX: number; padY: number } } | null; // null: not a topic that follows its text
+  topic: { id: string; root: string; pad: { padX: number; padY: number }; fixedWidth?: number } | null; // null: not a topic that follows its text
   size: { w: number; h: number }; // the topic's size as last laid out
   ea: ExcalidrawAutomate | null; // measures the text, for the whole edit
   input: HTMLTextAreaElement | null; // Excalidraw's text editor
@@ -256,7 +257,7 @@ export function startTextFit(view: ExcalidrawView, editing: El): TextFit {
   if (!node) return fit;
   fit.ea = getEA(view);
   if (!fit.ea) return fit;
-  fit.topic = { id: cid, root: d.root, pad: padOf(node) };
+  fit.topic = { id: cid, root: d.root, pad: padOf(node), fixedWidth: node.data.appearance?.fixedWidth };
   fit.size = { w: el.width, h: el.height };
   return fit;
 }
@@ -270,7 +271,9 @@ export function fitText(view: ExcalidrawView, fit: TextFit, editing: El): void {
   if (!topic || !ea) return;
   if (!fit.input?.isConnected) fit.input = view.contentEl.querySelector<HTMLTextAreaElement>("textarea.excalidraw-wysiwyg");
   const raw = fit.input?.value ?? editing.originalText ?? editing.text ?? "";
-  const next = measureBox(ea, editing, topic.pad, raw);
+  const wrap = topic.fixedWidth ? Math.max(MIN_TEXT_WIDTH, topic.fixedWidth - 2 * topic.pad.padX) : undefined;
+  const measured = measureBox(ea, editing, topic.pad, raw, wrap);
+  const next = topic.fixedWidth ? { ...measured, w: topic.fixedWidth } : measured;
   if (near(fit.size.w, next.w) && near(fit.size.h, next.h)) return;
   fit.size = { w: next.w, h: next.h };
   const tx = new SceneTx(view);
@@ -787,7 +790,12 @@ function layoutMap(tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, typing?:
 
   const sizes = new Map<string, NodeSize>();
   const typed = (n: MMNode) => (typing && n.text?.id === typing.id ? typing.raw : undefined);
-  for (const n of map.nodes.values()) sizes.set(n.id, measureBox(ea, n.text, padOf(n), typed(n)));
+  for (const n of map.nodes.values()) {
+    const fixedWidth = n.data.appearance?.fixedWidth;
+    const wrap = fixedWidth ? Math.max(MIN_TEXT_WIDTH, fixedWidth - 2 * padOf(n).padX) : undefined;
+    const measured = measureBox(ea, n.text, padOf(n), typed(n), wrap);
+    sizes.set(n.id, fixedWidth ? { ...measured, w: fixedWidth } : measured);
+  }
   for (const b of map.boundaries.values()) sizes.set(b.id, measureBox(ea, b.titleText, TITLE_PADDING));
   for (const c of map.callouts.values()) sizes.set(c.el.id, measureBox(ea, c.text, CALLOUT_PADDING, undefined, CALLOUT_TEXT_WIDTH));
 
@@ -2897,6 +2905,22 @@ export function relayout(view: ExcalidrawView, nodeId?: string) {
   });
 }
 
+/** Applies per-topic shape, fill, border and fixed-width overrides. */
+export function setNodeAppearance(view: ExcalidrawView, nodeId: string, appearance: NodeAppearance) {
+  run(view, (tx, ea) => {
+    const found = mapOf(tx, nodeId);
+    if (!found) return;
+    const el = tx.get(nodeId)!;
+    const normalized = normalizeAppearance({
+      ...appearance,
+      baseRoughness: found.node.data.appearance?.baseRoughness ?? el.roughness,
+    });
+    tx.patch(nodeId, { customData: { ...el.customData, [KEY]: { ...found.node.data, appearance: normalized } } });
+    patchChanged(tx, el, appearancePatch(normalized));
+    layoutMap(tx, ea, found.map.root.id);
+  });
+}
+
 /**
  * The map laid out once more and read back, so what the user dragged since the last layout (sides, boundaries)
  * is taken in before manual moves are dropped.
@@ -3030,10 +3054,57 @@ function patchChanged(tx: SceneTx, el: El | null | undefined, p: Partial<El>) {
 }
 
 /** Gives the topic the colors of the style, and with full its lines and font size too. */
+function appearancePatch(appearance: NodeAppearance): Partial<El> {
+  const patch: Partial<El> = {};
+  const outline = appearance.outline;
+  if (outline) {
+    const shape: Record<NodeOutline, { type: string; roundness: unknown }> = {
+      roundedRectangle: { type: "rectangle", roundness: { type: 3 } },
+      rectangle: { type: "rectangle", roundness: null },
+      capsule: { type: "ellipse", roundness: null },
+      ellipse: { type: "ellipse", roundness: null },
+      diamond: { type: "diamond", roundness: null },
+    };
+    Object.assign(patch, shape[outline]);
+  }
+  if (appearance.fillStyle) {
+    patch.fillStyle = appearance.fillStyle === "none" ? "solid" : appearance.fillStyle;
+    if (appearance.fillStyle === "none") patch.backgroundColor = "transparent";
+    else if (appearance.fillColor) patch.backgroundColor = appearance.fillColor;
+  } else if (appearance.fillColor) patch.backgroundColor = appearance.fillColor;
+  if (appearance.borderStyle) {
+    patch.strokeStyle = appearance.borderStyle === "handDrawnDashed" ? "dashed"
+      : appearance.borderStyle === "handDrawn" || appearance.borderStyle === "none" ? "solid" : appearance.borderStyle;
+    if (appearance.borderStyle === "none") patch.strokeColor = "transparent";
+    else if (appearance.borderColor) patch.strokeColor = appearance.borderColor;
+    if (appearance.borderStyle === "handDrawn" || appearance.borderStyle === "handDrawnDashed") patch.roughness = 1;
+    else if (appearance.baseRoughness !== undefined) patch.roughness = appearance.baseRoughness;
+  } else if (appearance.borderColor) patch.strokeColor = appearance.borderColor;
+  const widths: Partial<Record<NodeBorderWidth, number>> = { hairline: 0.5, thin: 1, medium: 2, thick: 3, bold: 4 };
+  if (appearance.borderWidth && appearance.borderWidth !== "auto") patch.strokeWidth = widths[appearance.borderWidth];
+  return patch;
+}
+
 function applyNodeStyle(tx: SceneTx, n: MMNode, st: NodeStyle, full: boolean) {
+  const customData = n.data.appearance && full
+    ? (() => {
+      const { appearance: _, ...data } = n.data;
+      return { ...n.el.customData, [KEY]: data };
+    })()
+    : undefined;
   patchChanged(tx, n.el, {
     strokeColor: st.borderColor, backgroundColor: st.backgroundColor,
-    ...(full ? { fillStyle: "solid", strokeWidth: st.strokeWidth, strokeStyle: "solid" } : {}),
+    ...(full ? {
+      type: "rectangle", roundness: { type: 3 }, fillStyle: "solid", strokeWidth: st.strokeWidth, strokeStyle: "solid",
+      ...(n.data.appearance?.baseRoughness === undefined ? {} : { roughness: n.data.appearance.baseRoughness }),
+    } : (() => {
+      const appearance = normalizeAppearance(n.data.appearance);
+      return {
+        ...appearancePatch(appearance),
+        ...(appearance.borderWidth === "auto" ? { strokeWidth: st.strokeWidth } : {}),
+      };
+    })()),
+    ...(customData ? { customData } : {}),
   });
   patchChanged(tx, n.text, { strokeColor: st.textColor, ...(full ? { fontSize: st.fontSize } : {}) });
 }
