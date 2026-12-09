@@ -1,4 +1,5 @@
 import type { El } from "./excalidraw";
+import type { BranchSettings } from "./branches";
 import type { LBoundary, LNode, Side } from "./layout";
 
 // Mind map structure is stored in element customData under this key.
@@ -11,14 +12,47 @@ export const HIDDEN_KEY = "mindmapHidden";
  * How the main topics are placed around the central topic: on both sides, balanced by their order
  * or each on the side it was put on, or all on one side.
  */
-export type Structure = "balanced" | "free" | "right" | "left";
+export type Structure =
+  | "balanced" | "clockwise" | "free" | "right" | "left"
+  | "logicRight" | "logicLeft" | "braceRight" | "braceLeft"
+  | "orgDown" | "orgUp" | "treeRight" | "treeLeft"
+  | "timelineHorizontal" | "timelineVertical" | "fishboneLeft" | "fishboneRight"
+  | "matrix" | "treeTable";
 
+/** Every canvas layout offered by the plugin. Older ids stay valid for saved maps and settings. */
 export const STRUCTURES: Record<Structure, string> = {
-  balanced: "Balanced",
-  free: "Free",
-  right: "Right",
-  left: "Left",
+  balanced: "平衡分布",
+  clockwise: "顺时针",
+  free: "双向手动",
+  right: "向右",
+  left: "向左",
+  logicRight: "向右",
+  logicLeft: "向左",
+  braceRight: "向右",
+  braceLeft: "向左",
+  orgDown: "向下",
+  orgUp: "向上",
+  treeRight: "向右",
+  treeLeft: "向左",
+  timelineHorizontal: "水平",
+  timelineVertical: "垂直",
+  fishboneLeft: "鱼头向左",
+  fishboneRight: "鱼头向右",
+  matrix: "二维矩阵",
+  treeTable: "多列树形表格",
 };
+
+export const STRUCTURE_GROUPS: { label: string; structures: Structure[] }[] = [
+  { label: "思维导图", structures: ["balanced", "clockwise", "free", "right", "left"] },
+  { label: "逻辑图", structures: ["logicRight", "logicLeft"] },
+  { label: "括号图", structures: ["braceRight", "braceLeft"] },
+  { label: "组织架构图", structures: ["orgDown", "orgUp"] },
+  { label: "树形图", structures: ["treeRight", "treeLeft"] },
+  { label: "时间轴", structures: ["timelineHorizontal", "timelineVertical"] },
+  { label: "鱼骨图", structures: ["fishboneLeft", "fishboneRight"] },
+  { label: "矩阵图", structures: ["matrix"] },
+  { label: "树形表格", structures: ["treeTable"] },
+];
 
 export interface NodeData {
   self: string; // element id at creation, a mismatch means the element is a pasted or duplicated copy
@@ -29,6 +63,7 @@ export interface NodeData {
   structure?: Structure; // central topic only, free when not set: maps made before there were structures
   autoAlign?: boolean; // central topic only: no topic keeps a manual position; off when not set, as in maps made before
   theme?: string; // central topic only: the colors of the map, custom (from the settings) when not set
+  branchStyle?: BranchSettings; // central topic only: how parent-child connectors are drawn
   summary?: string[]; // summary topic: ids of the siblings it spans, the range runs from the first to the last still present
   folded?: boolean; // subtopics, summaries and boundaries are hidden
   highlight?: PlainLook; // highlighted: the look the topic has without it, to go back to when it is turned off
@@ -247,7 +282,7 @@ export const structureOf = (root: MMNode): Structure => structureIn(root.data);
 export const autoAligned = (root: NodeData): boolean => root.autoAlign === true;
 
 /** Whether the main topics go on both sides of the central topic. */
-export const twoSided = (s: Structure) => s === "balanced" || s === "free";
+export const twoSided = (s: Structure) => s === "balanced" || s === "clockwise" || s === "free";
 
 export const byOrder = (a: MMNode, b: MMNode) => a.data.order - b.data.order;
 
@@ -258,7 +293,7 @@ export const byOrder = (a: MMNode, b: MMNode) => a.data.order - b.data.order;
  */
 export function orderLine(n: MMNode): { line: MMNode[]; reversed: boolean } {
   const p = n.parent!;
-  if (!p.parent && structureOf(p) === "balanced") return { line: [...p.children].sort(byOrder), reversed: n.side === "L" };
+  if (!p.parent && (structureOf(p) === "balanced" || structureOf(p) === "clockwise")) return { line: [...p.children].sort(byOrder), reversed: n.side === "L" };
   return { line: p.children.filter((c) => c.side === n.side), reversed: false };
 }
 
@@ -320,9 +355,12 @@ export function buildMap(elements: readonly El[], rootId: string): MindMap | nul
   // Sides of the main topics: fixed in a one-sided map, in a balanced one the first half of the order
   // goes right and the rest left, clockwise. A free map keeps the stored sides.
   const structure = structureOf(root);
-  const fixed: Side | null = structure === "right" ? "R" : structure === "left" ? "L" : null;
+  const fixed: Side | null =
+    structure === "left" || structure === "logicLeft" || structure === "braceLeft" || structure === "treeLeft" || structure === "fishboneRight"
+      ? "L"
+      : twoSided(structure) ? null : "R";
   const sides = new Map<string, Side>();
-  if (structure === "balanced") {
+  if (structure === "balanced" || structure === "clockwise") {
     const mains = [...root.children].sort(byOrder);
     const lists = [
       ...elements.filter((e) => !e.isDeleted && boundaryData(e)?.root === rootId && boundaryData(e)?.parent === rootId).map((e) => boundaryData(e)!.topics),
@@ -334,7 +372,7 @@ export function buildMap(elements: readonly El[], rootId: string): MindMap | nul
   const sideOf = (n: MMNode): Side => fixed ?? sides.get(n.id) ?? n.data.side ?? "R";
   // Siblings on one side top to bottom: a balanced map's left side runs against the order.
   const topDown = (p: MMNode) => (a: MMNode, b: MMNode) =>
-    p === root && structure === "balanced" && sideOf(a) === "L" ? b.data.order - a.data.order : a.data.order - b.data.order;
+    p === root && (structure === "balanced" || structure === "clockwise") && sideOf(a) === "L" ? b.data.order - a.data.order : a.data.order - b.data.order;
 
   // A summary spans the siblings (on its side) from the first to the last one it lists that still exist.
   // Without any, it stays as an ordinary topic. A summary of main topics is on the side of the first one it lists.

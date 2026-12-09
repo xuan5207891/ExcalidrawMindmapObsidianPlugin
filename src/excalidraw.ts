@@ -26,6 +26,7 @@ export type El = {
   strokeColor: string;
   backgroundColor: string;
   fillStyle?: string;
+  roundness?: unknown;
   strokeWidth?: number;
   strokeStyle?: string;
   roughness: number;

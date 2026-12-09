@@ -1,7 +1,8 @@
 import { Notice } from "obsidian";
+import { BranchSettings, DEFAULT_BRANCH_SETTINGS, branchGeometry, branchLineProperties, branchSettingsFromData, normalizeBranchSettings, stripBranchSettings } from "./branches";
 import { Binding, El, ExcalidrawAutomate, ExcalidrawView, SceneTx, getEA } from "./excalidraw";
 import {
-  Box, Brace, MOVE_EPSILON, RELATION_BEND, Side, Vec, bracePoints, calloutBox, computeLayout, dropsOnto, edgePoints, findFreeSpot, relationBend, relationPoints,
+  Box, Brace, MOVE_EPSILON, RELATION_BEND, Side, Vec, branchAxisForStructure, bracePoints, calloutBox, computeCanvasLayout, dropsOnto, edgePointsAuto, findFreeSpot, relationBend, relationPoints,
   tailPoints, updateOffsets,
 } from "./layout";
 import {
@@ -393,27 +394,20 @@ function removeEdge(tx: SceneTx, edge: El) {
   removeBound(tx, edge.endBinding?.elementId, edge.id);
 }
 
-/** Where a connector is glued to the parent and to the child: the facing middles of their sides. */
-const gluePoints = (side: Side): { start: [number, number]; end: [number, number] } =>
-  side === "R" ? { start: [1, 0.5], end: [0, 0.5] } : { start: [0, 0.5], end: [1, 0.5] };
-
-function createEdge(tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, n: MMNode, start: Vec, end: Vec) {
+function createEdge(
+  tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, n: MMNode, start: Vec, end: Vec,
+  glue: { start: [number, number]; end: [number, number] }, settings: BranchSettings, axis: "auto" | "horizontal" | "vertical",
+) {
   const parent = n.parent!;
-  const glue = gluePoints(n.side as Side);
+  const line = branchLineProperties(settings, n.depth, n.el.strokeColor);
+  const geometry = branchGeometry(start, end, settings.path, axis, line.endArrowhead !== null);
   ea.clear();
-  Object.assign(ea.style, {
-    strokeColor: n.el.strokeColor,
-    strokeWidth: n.depth === 1 ? 2 : 1.5,
-    strokeStyle: "solid",
-    roughness: n.el.roughness,
-    roundness: null,
-    opacity: 100,
-  });
+  Object.assign(ea.style, { ...line, roundness: geometry.roundness, opacity: 100 });
   const id = ea.addArrow(
-    [[start.x, start.y], [end.x, end.y]],
+    geometry.points.map(([x, y]) => [x + geometry.x, y + geometry.y]),
     {
       startArrowHead: null,
-      endArrowHead: connectorArrowhead(),
+      endArrowHead: line.endArrowhead ?? null,
       startObjectId: parent.id,
       endObjectId: n.id,
       startFixedPoint: glue.start,
@@ -421,6 +415,7 @@ function createEdge(tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, n: MMNo
     },
   );
   const el = ea.getElement(id);
+  Object.assign(el, geometry, line);
   el.customData = { [KEY]: { edge: true, root: rootId, parent: parent.id, child: n.id } };
   tx.add(el);
   addBound(tx, parent.id, id);
@@ -768,6 +763,8 @@ function layoutMap(tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, typing?:
   const map = m;
   const aligned = autoAligned(map.root.data);
   const colors = colorsIn(map);
+  const structure = structureOf(map.root);
+  const branchSettings = branchSettingsFromData(map.root.data, structure, connectorArrowhead() ?? "none");
 
   // A boundary whose title was deleted by hand gets a new one, right above its frame and in its groups.
   for (const b of map.boundaries.values()) {
@@ -800,11 +797,12 @@ function layoutMap(tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, typing?:
     return { x: n.el.x, y: n.el.y, lx: n.data.lx, ly: n.data.ly, ox: n.data.ox ?? 0, oy: n.data.oy ?? 0 };
   });
   const r = map.root.el;
-  const place = () => computeLayout(
+  const place = () => computeCanvasLayout(
     map.root,
     (id) => sizes.get(id)!,
     (id) => offsets.get(id) ?? { x: 0, y: 0 },
     { x: r.x + r.width / 2, y: r.y + r.height / 2 },
+    structureOf(map.root),
   );
   // Otherwise a dropped topic stays where it is: its offset is taken from its new place.
   if (dropped.size && !aligned) {
@@ -848,24 +846,22 @@ function layoutMap(tx: SceneTx, ea: ExcalidrawAutomate, rootId: string, typing?:
 
   for (const n of map.nodes.values()) {
     if (!n.parent || n.covers || !boxes.has(n.id)) continue;
-    const { start, end } = edgePoints(boxes.get(n.parent.id)!, boxes.get(n.id)!, n.side as Side);
+    const axis = branchAxisForStructure(structure, n.depth);
+    const anchors = edgePointsAuto(boxes.get(n.parent.id)!, boxes.get(n.id)!, axis);
+    const { start, end } = anchors;
     const edge = map.edges.get(n.id);
     if (!edge) {
-      createEdge(tx, ea, rootId, n, start, end);
+      createEdge(tx, ea, rootId, n, start, end, { start: anchors.startFixedPoint, end: anchors.endFixedPoint }, branchSettings, axis);
       continue;
     }
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const pts = edge.points;
-    const same = near(edge.x, start.x) && near(edge.y, start.y) && pts?.length === 2 && near(pts[1][0], dx) && near(pts[1][1], dy);
-    if (!same)
-      tx.patch(edge.id, { x: start.x, y: start.y, points: [[0, 0], [dx, dy]], width: Math.abs(dx), height: Math.abs(dy) });
+    const line = branchLineProperties(branchSettings, n.depth, n.el.strokeColor);
+    const geometry = branchGeometry(start, end, branchSettings.path, axis, line.endArrowhead !== null);
+    patchChanged(tx, edge, { ...geometry, ...line });
     // A branch that changed sides gets glued to the other sides, or Excalidraw would route it back when a topic is dragged.
-    const glue = gluePoints(n.side as Side);
     const reglue = (b: Binding | null | undefined, p: [number, number]) =>
       b?.fixedPoint && !(near(b.fixedPoint[0], p[0]) && near(b.fixedPoint[1], p[1])) ? { ...b, fixedPoint: p } : null;
-    const sb = reglue(edge.startBinding, glue.start);
-    const eb = reglue(edge.endBinding, glue.end);
+    const sb = reglue(edge.startBinding, anchors.startFixedPoint);
+    const eb = reglue(edge.endBinding, anchors.endFixedPoint);
     if (sb || eb) tx.patch(edge.id, { ...(sb ? { startBinding: sb } : {}), ...(eb ? { endBinding: eb } : {}) });
   }
   for (const e of map.strayEdges) removeEdge(tx, e);
@@ -1229,7 +1225,7 @@ function reparentDropped(tx: SceneTx, ea: ExcalidrawAutomate, map: MindMap) {
   if (i < 0) i = sibs.length;
   const ranges = rangesOf(target).map((r) => r.covers);
   let line = sibs;
-  if (central && structure === "balanced") {
+  if (central && (structure === "balanced" || structure === "clockwise")) {
     // Clockwise, at the nearest place the balance leaves on the side they were dropped on.
     const other = target.children.filter((c) => c.side !== side);
     const [right, left] = side === "R" ? [sibs, other] : [other, sibs];
@@ -1479,7 +1475,7 @@ function place(tx: SceneTx, group: MMNode[], sibs: MMNode[], leaving: Range[] = 
   const inGroup = (id: string) => group.some((g) => g.id === id);
   const covers = rangesOf(p).map((r) => (leaving.includes(r) ? r.covers.filter((id) => !inGroup(id)) : r.covers));
   const enclosed = covers.some((c) => c.length > group.length && group.every((g) => c.includes(g.id)));
-  if (p.parent || structureOf(p) !== "balanced" || enclosed) return reorder(tx, n, sibs);
+  if (p.parent || (structureOf(p) !== "balanced" && structureOf(p) !== "clockwise") || enclosed) return reorder(tx, n, sibs);
   const other = p.children.filter((c) => c.side !== n.side);
   const [right, left] = n.side === "R" ? [sibs, other] : [other, sibs];
   const line = [...right, ...[...left].reverse()]; // clockwise
@@ -2805,7 +2801,7 @@ const calloutText = (c: MMCallout) => textOf(c.text);
  */
 const ordered = (n: MMNode) =>
   n.parent ? n.children
-  : structureOf(n) === "balanced" ? [...n.children].sort(byOrder)
+  : structureOf(n) === "balanced" || structureOf(n) === "clockwise" ? [...n.children].sort(byOrder)
   : [...n.children.filter((c) => c.side !== "L"), ...n.children.filter((c) => c.side === "L")];
 
 const outlineOf = (n: MMNode): OutlineItem => ({ text: topicText(n), ...(n.data.note ? { note: n.data.note } : {}), children: ordered(n).map(outlineOf) });
@@ -2937,7 +2933,7 @@ export function setStructure(view: ExcalidrawView, nodeId: string, structure: St
     const map = buildMap(tx.live(), r)!;
     const right = map.root.children.filter((c) => c.side === "R");
     const left = map.root.children.filter((c) => c.side === "L");
-    renumber(tx, structure === "balanced" ? [...right, ...left.reverse()] : [...right, ...left]);
+    renumber(tx, structure === "balanced" || structure === "clockwise" ? [...right, ...left.reverse()] : [...right, ...left]);
     tx.patch(r, { customData: { ...map.root.el.customData, [KEY]: { ...map.root.data, structure } } });
     layoutMap(tx, ea, r);
   });
@@ -2957,6 +2953,41 @@ export function layoutOf(view: ExcalidrawView, nodeId: string | null): MapLayout
   const root = nodeData(els.find((e) => e.id === nodeId))?.root;
   const d = root ? nodeData(els.find((e) => e.id === root)) : null;
   return d ? { structure: structureIn(d), autoAlign: autoAligned(d), theme: themeIn(d) } : null;
+}
+
+/** Branch connector settings stored on the central topic of a map. */
+export function branchSettingsOf(view: ExcalidrawView, nodeId: string): BranchSettings {
+  const els = view.excalidrawAPI?.getSceneElements() ?? [];
+  const rootId = rootIdOf(els.find((e) => e.id === nodeId));
+  const root = rootId ? nodeData(els.find((e) => e.id === rootId)) : null;
+  return branchSettingsFromData(root, root ? structureIn(root) : "free", connectorArrowhead() ?? "none");
+}
+
+/** Saves and applies branch settings to every existing connector in the map. */
+export function setBranchSettings(view: ExcalidrawView, nodeId: string, settings: BranchSettings) {
+  run(view, (tx, ea) => {
+    const rootId = rootIdOf(tx.get(nodeId));
+    const map = rootId ? buildMap(tx.live(), rootId) : null;
+    if (!rootId || !map) return;
+    const root = tx.get(rootId)!;
+    const branchStyle = normalizeBranchSettings(settings);
+    const rootData = stripBranchSettings(map.root.data as unknown as Record<string, unknown>);
+    tx.patch(rootId, { customData: { ...root.customData, [KEY]: { ...rootData, branchStyle } } });
+    layoutMap(tx, ea, rootId);
+  });
+}
+
+/** Removes map-specific connector overrides and returns to the current structure's defaults. */
+export function resetBranchStyle(view: ExcalidrawView, nodeId: string) {
+  run(view, (tx, ea) => {
+    const rootId = rootIdOf(tx.get(nodeId));
+    const map = rootId ? buildMap(tx.live(), rootId) : null;
+    if (!rootId || !map) return;
+    const root = tx.get(rootId)!;
+    const data = stripBranchSettings(map.root.data as unknown as Record<string, unknown>);
+    tx.patch(rootId, { customData: { ...root.customData, [KEY]: data } });
+    layoutMap(tx, ea, rootId);
+  });
 }
 
 /** Gives the node's map another theme and recolors it with the theme's colors. Its layout and font sizes stay. */
@@ -3019,6 +3050,11 @@ export function resetAll(view: ExcalidrawView, nodeId?: string) {
     for (const root of r ? [r] : rootsIn(tx.live())) {
       const map = settledMap(tx, ea, root);
       if (!map) continue;
+      const rootElement = tx.get(root)!;
+      const rootData = stripBranchSettings(map.root.data as unknown as Record<string, unknown>);
+      if (Object.keys(rootData).length !== Object.keys(map.root.data).length) {
+        tx.patch(root, { customData: { ...rootElement.customData, [KEY]: rootData } });
+      }
       restyleMap(tx, map, colorsIn(map), true);
       dropOffsets(tx, [...map.nodes.values()]);
       layoutMap(tx, ea, root);
@@ -3047,12 +3083,13 @@ function restyleMap(tx: SceneTx, map: MindMap, colors: Colors, full: boolean) {
   visit(map.root, branchColor(0, colors));
 
   const lines = (p: Partial<El>) => (full ? p : {});
+  const branchSettings = full
+    ? normalizeBranchSettings({ ...DEFAULT_BRANCH_SETTINGS, end: connectorArrowhead() ?? "none" })
+    : branchSettingsFromData(map.root.data, structureOf(map.root), connectorArrowhead() ?? "none");
   for (const n of map.nodes.values()) {
     const edge = map.edges.get(n.id);
     const color = tx.get(n.id)!.strokeColor;
-    patchChanged(tx, edge, {
-      strokeColor: color, ...lines({ strokeWidth: n.depth === 1 ? 2 : 1.5, strokeStyle: "solid", startArrowhead: null, endArrowhead: connectorArrowhead() }),
-    });
+    patchChanged(tx, edge, branchLineProperties(branchSettings, n.depth, color));
     patchChanged(tx, map.braces.get(n.id), { strokeColor: color, ...lines({ strokeWidth: 2, strokeStyle: "solid" }) });
   }
   const r = colors.relationship;
@@ -3079,4 +3116,3 @@ function restyleMap(tx: SceneTx, map: MindMap, colors: Colors, full: boolean) {
     patchChanged(tx, x.text, { strokeColor: c.text, ...lines({ fontSize: CALLOUT_FONT_SIZE }) });
   }
 }
-

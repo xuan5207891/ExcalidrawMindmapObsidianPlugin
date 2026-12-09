@@ -8,7 +8,7 @@ import {
   editingCallout, editingNode, editingTitle, endTextFit, fitText, isEmptyCallout, isLoneCentral, moveBoundary, moveNode, navigate, newMap, newMapFromOutline, noteMarks, noteOf, onlyMap,
   outlineMarkdown, pasteOutline, promote, setNote,
   relayout, resetAll, resetLayout, selectedBadge, selectedBoundary, selectedCallout, selectedEnds, selectedNode, selectedNodes, selectedTopics, setStructure, setTheme,
-  layoutOf, startTextFit, TextFit, toggleAutoAlign, toggleFold, toggleHighlight, topicState, unfold,
+  branchSettingsOf, layoutOf, resetBranchStyle, setBranchSettings, startTextFit, TextFit, toggleAutoAlign, toggleFold, toggleHighlight, topicState, unfold,
 } from "./actions";
 import {
   DEFAULT_SHORTCUTS, KEY_ACTIONS, KeyAction, SHORTCUT_GROUPS, ShortcutInfo, Shortcuts, conflicts, formatShortcut, formatShortcuts, matchesShortcut, mergeShortcuts,
@@ -17,6 +17,7 @@ import {
 import { AppState, El, ExcalidrawAPI, ExcalidrawView, VIEW_TYPE_EXCALIDRAW, isExcalidrawView } from "./excalidraw";
 import { KEY, STRUCTURES, Structure, calloutData, isStructure, nodeData, titleData } from "./model";
 import { MODE, MODE_KEY, Owner, isAlone, ownerOf, register } from "./mode";
+import { BRANCH_ENDS, BRANCH_LINE_STYLES, BRANCH_PATHS, BRANCH_WIDTHS, BranchEnd, BranchPath, BranchSettings, LegacyBranchWidth, normalizeBranchSettings } from "./branches";
 import { PLAIN, offer, withdraw } from "./chooser";
 import { NoteLayer, OpenNote } from "./note";
 import { isOutline } from "./outline";
@@ -33,6 +34,10 @@ interface Settings {
   allowDeleteCentralTopic: boolean;
   arrows: boolean; // connectors end in an arrowhead instead of a plain line
   structure: Structure; // of new maps
+  connector: BranchPath; // branch path of new maps
+  edgeArrow: BranchEnd; // branch endpoint of new maps
+  edgeWidth: LegacyBranchWidth; // branch width of new maps
+  rainbow: boolean; // rainbow branch colors of new maps
   autoAlign: boolean; // of new maps
   theme: Theme; // of new maps
   themes: UserTheme[]; // the user's own, after the presets
@@ -40,8 +45,12 @@ interface Settings {
   askKind: boolean; // ask what a drawing nobody's yet is for, even with no other plugin drawing its own kind of diagram
 }
 
+const NEW_MAP_BRANCH_ENDS: Record<string, string> = { none: "无", arrow: "箭头", triangle: "三角形", dot: "圆点", bar: "短横线" };
+const NEW_MAP_BRANCH_WIDTHS: Record<LegacyBranchWidth, string> = { thin: "细", medium: "中", thick: "粗" };
+
 const DEFAULT_SETTINGS: Settings = {
-  showPanelOnDesktop: true, panelPosition: "bottom", panelStyle: "default", allowDeleteCentralTopic: false, arrows: false, structure: "balanced", autoAlign: true,
+  showPanelOnDesktop: true, panelPosition: "bottom", panelStyle: "default", allowDeleteCentralTopic: false, arrows: false, structure: "balanced",
+  connector: "bezier", edgeArrow: "none", edgeWidth: "medium", rainbow: true, autoAlign: true,
   theme: CUSTOM_THEME, themes: [{ id: CUSTOM_THEME, name: "Custom", colors: DEFAULT_COLORS }],
   shortcuts: DEFAULT_SHORTCUTS, askKind: false,
 };
@@ -60,6 +69,10 @@ function mergeSettings(saved: (Partial<Settings> & { colors?: unknown }) | null)
     merged.themes.push({ id: t.id, name: typeof t.name === "string" && t.name.trim() ? t.name : "Theme", colors: mergeColors(t.colors) });
   }
   if (!isStructure(merged.structure)) merged.structure = DEFAULT_SETTINGS.structure;
+  if (!Object.prototype.hasOwnProperty.call(BRANCH_PATHS, merged.connector)) merged.connector = DEFAULT_SETTINGS.connector;
+  if (!Object.prototype.hasOwnProperty.call(NEW_MAP_BRANCH_ENDS, merged.edgeArrow)) merged.edgeArrow = DEFAULT_SETTINGS.edgeArrow;
+  if (!Object.prototype.hasOwnProperty.call(NEW_MAP_BRANCH_WIDTHS, merged.edgeWidth)) merged.edgeWidth = DEFAULT_SETTINGS.edgeWidth;
+  if (typeof merged.rainbow !== "boolean") merged.rainbow = DEFAULT_SETTINGS.rainbow;
   if (!isPanelPosition(merged.panelPosition)) merged.panelPosition = DEFAULT_SETTINGS.panelPosition;
   if (!isPanelStyle(merged.panelStyle)) merged.panelStyle = DEFAULT_SETTINGS.panelStyle;
   merged.theme = validTheme(merged.theme, merged.themes);
@@ -330,7 +343,16 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
   private applySettings() {
     setUserThemes(this.settings.themes);
     setArrows(this.settings.arrows);
-    setMapDefaults({ structure: this.settings.structure, autoAlign: this.settings.autoAlign, theme: this.settings.theme });
+    setMapDefaults({
+      structure: this.settings.structure,
+      connector: this.settings.connector,
+      edgeArrow: this.settings.arrows && this.settings.edgeArrow === "none" ? "arrow" : this.settings.edgeArrow,
+      edgeWidth: this.settings.edgeWidth,
+      rainbow: this.settings.rainbow,
+      branchColor: colorsOf(this.settings.theme).branches[0]?.stroke ?? DEFAULT_COLORS.branches[0].stroke,
+      autoAlign: this.settings.autoAlign,
+      theme: this.settings.theme,
+    });
   }
 
   private activeView(): ExcalidrawView | null {
@@ -672,6 +694,19 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
     new ThemeModal(this.app, layoutOf(view, nodeId)?.theme ?? null, (t) => setTheme(view, nodeId, t)).open();
   }
 
+  /** Opens the Chinese branch-style editor for a map. */
+  private chooseBranchSettings(view: ExcalidrawView, nodeId: string) {
+    const colors = colorsOf(layoutOf(view, nodeId)?.theme ?? this.settings.theme);
+    const palette = [...colors.branches.map((b) => b.stroke), colors.relationship.line];
+    new BranchSettingsModal(
+      this.app,
+      branchSettingsOf(view, nodeId),
+      [...new Set(palette)],
+      (value) => setBranchSettings(view, nodeId, value),
+      () => resetBranchStyle(view, nodeId),
+    ).open();
+  }
+
   /** Adds a summary spanning the selected topics, or the topic being edited. */
   private summarize(view: ExcalidrawView) {
     if (editingNode(view)) return this.runOnNode(view, (id) => addSummary(view, [id]));
@@ -843,6 +878,7 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
       resetAll: () => resetAll(view, selectedNode(view)?.id),
       setStructure: (st) => this.runOnMap(view, (id) => setStructure(view, id, st)),
       setTheme: (t) => this.runOnMap(view, (id) => setTheme(view, id, t)),
+      editBranchSettings: () => this.runOnMap(view, (id) => this.chooseBranchSettings(view, id)),
       toggleAutoAlign: () => this.runOnMap(view, (id) => toggleAutoAlign(view, id)),
       togglePause: () => this.togglePause(),
       shortcut: (...actions) => this.shortcutHint(...actions),
@@ -1037,6 +1073,150 @@ export default class ExcalidrawMindMapPlugin extends Plugin {
 /** Whether a drawing has anything of a mind map in it. */
 const hasOwnElements = (els: readonly El[]): boolean => els.some((e) => !e.isDeleted && !!e.customData?.[KEY]);
 
+/** Branch style controls use Obsidian's native Setting dropdowns so every option is directly selectable. */
+class BranchSettingsModal extends Modal {
+  private value: BranchSettings;
+  private colorText: string;
+  private readonly colors: string[];
+  private timer = 0;
+
+  constructor(
+    app: App,
+    initial: BranchSettings,
+    palette: string[],
+    private readonly apply: (value: BranchSettings) => void,
+    private readonly reset: () => void,
+  ) {
+    super(app);
+    this.value = normalizeBranchSettings(initial);
+    this.colorText = this.value.color;
+    this.colors = palette.map((color) => normalizeHexColor(color)).filter((color): color is string => !!color);
+  }
+
+  onOpen() {
+    this.setTitle("分支设置");
+    this.contentEl.createEl("p", {
+      cls: "setting-item-description",
+      text: "选择分支连接路径、线条样式、终点和粗细；修改会即时应用到本张导图。",
+    });
+
+    this.dropdown("分支形状", BRANCH_PATHS, this.value.path, (value) => (this.value.path = value));
+    this.dropdown("线条样式", BRANCH_LINE_STYLES, this.value.lineStyle, (value) => (this.value.lineStyle = value));
+    this.dropdown("终点样式", BRANCH_ENDS, this.value.end, (value) => (this.value.end = value));
+    this.dropdown("线条粗细", BRANCH_WIDTHS, this.value.width, (value) => (this.value.width = value));
+
+    new Setting(this.contentEl)
+      .setName("彩虹分支")
+      .setDesc("自动为不同主分支使用不同颜色。关闭后使用下方设置的统一颜色。")
+      .addToggle((toggle) => toggle
+        .setValue(this.value.rainbow)
+        .onChange((value) => {
+          this.value.rainbow = value;
+          this.schedule();
+        }));
+
+    this.colorSetting();
+
+    new Setting(this.contentEl)
+      .addButton((button) => button.setButtonText("重设样式").onClick(() => {
+        window.clearTimeout(this.timer);
+        this.timer = 0;
+        this.reset();
+        this.close();
+      }))
+      .addButton((button) => button.setButtonText("完成").setCta().onClick(() => {
+        this.flush();
+        this.close();
+      }));
+  }
+
+  private dropdown<T extends string>(name: string, options: Record<T, string>, current: T, change: (value: T) => void) {
+    new Setting(this.contentEl).setName(name).addDropdown((dropdown) => {
+      for (const value of Object.keys(options) as T[]) dropdown.addOption(value, options[value]);
+      dropdown.setValue(current).onChange((value) => {
+        if (!Object.prototype.hasOwnProperty.call(options, value)) return;
+        change(value as T);
+        this.schedule();
+      });
+    });
+  }
+
+  private colorSetting() {
+    const current = this.value.color;
+    const setting = new Setting(this.contentEl)
+      .setName("分支颜色")
+      .setDesc("选择主题色或自定义颜色。彩虹分支开启时，此颜色不生效。");
+    let setPalette: (value: string) => void = () => undefined;
+    let setPicker: (value: string) => void = () => undefined;
+    let setText: (value: string) => void = () => undefined;
+
+    const updateColor = (value: string, sync: boolean) => {
+      this.colorText = value.trim();
+      const normalized = normalizeHexColor(this.colorText);
+      if (!normalized) return;
+      this.value.color = normalized;
+      if (sync) {
+        setPalette("custom");
+        setPicker(normalized);
+        setText(this.colorText);
+      }
+      this.schedule();
+    };
+
+    setting.addDropdown((dropdown) => {
+      dropdown.addOption("custom", "自定义颜色");
+      for (let index = 0; index < this.colors.length; index++) {
+        dropdown.addOption(`theme-${index}`, `主题色 ${index + 1}（${this.colors[index]}）`);
+      }
+      const match = this.colors.indexOf(current);
+      dropdown.setValue(match >= 0 ? `theme-${match}` : "custom").onChange((value) => {
+        if (!value.startsWith("theme-")) return;
+        const color = this.colors[Number(value.slice(6))];
+        if (color) updateColor(color, true);
+      });
+      setPalette = (value) => { dropdown.setValue(value); };
+    });
+
+    setting.addColorPicker((picker) => {
+      picker.setValue(current).onChange((value) => updateColor(value, true));
+      setPicker = (value) => { picker.setValue(value); };
+    });
+    setting.addText((text) => {
+      text.setPlaceholder("输入颜色值").setValue(this.colorText).onChange((value) => {
+        this.colorText = value.trim();
+        const normalized = normalizeHexColor(this.colorText);
+        text.inputEl.toggleClass("is-invalid", !normalized);
+        if (!normalized) return;
+        this.value.color = normalized;
+        setPalette("custom");
+        setPicker(normalized);
+        this.schedule();
+      });
+      text.inputEl.setAttr("aria-label", "分支颜色 HEX/RGB");
+      setText = (value) => { text.setValue(value); };
+    });
+  }
+
+  private schedule() {
+    window.clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => {
+      this.timer = 0;
+      this.apply(normalizeBranchSettings(this.value));
+    }, 60);
+  }
+
+  private flush() {
+    if (!this.timer) return;
+    window.clearTimeout(this.timer);
+    this.timer = 0;
+    this.apply(normalizeBranchSettings(this.value));
+  }
+
+  onClose() {
+    this.flush();
+    this.contentEl.empty();
+  }
+}
 class StructureModal extends FuzzySuggestModal<Structure> {
   constructor(app: App, private current: Structure | null, private choose: (s: Structure) => void) {
     super(app);
@@ -1176,6 +1356,26 @@ class MindMapSettingTab extends PluginSettingTab {
         name: "Structure of new maps",
         desc: "How main topics are placed around the central topic. Each map keeps its own, changed from the panel's layout settings or the command palette.",
         control: { type: "dropdown", key: "structure", options: STRUCTURES },
+      },
+      {
+        name: "新建导图分支形状",
+        desc: "设置新建导图的父子主题连接路径；可选括号、斜线、贝塞尔曲线、花括号、圆角折线或直线等样式。修改仅影响之后新建的导图。",
+        control: { type: "dropdown", key: "connector", options: BRANCH_PATHS },
+      },
+      {
+        name: "新建导图分支终点",
+        desc: "设置新建导图分支在子主题一端的标记。若启用了旧版“箭头而非线条”设置，且此处选择“无”，新导图仍会使用箭头。",
+        control: { type: "dropdown", key: "edgeArrow", options: NEW_MAP_BRANCH_ENDS },
+      },
+      {
+        name: "新建导图分支粗细",
+        desc: "选择新建导图分支的线条粗细；主分支会比子分支略粗。修改仅影响之后新建的导图。",
+        control: { type: "dropdown", key: "edgeWidth", options: NEW_MAP_BRANCH_WIDTHS },
+      },
+      {
+        name: "新建导图彩虹分支",
+        desc: "开启后，不同一级分支使用主题配色中的不同颜色；关闭后，分支统一使用新建导图时主题的第一种分支颜色。修改仅影响之后新建的导图。",
+        control: { type: "toggle", key: "rainbow" },
       },
       {
         name: "Auto-align new maps",

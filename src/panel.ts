@@ -1,6 +1,6 @@
 import { Menu, setIcon } from "obsidian";
 import { KeyAction } from "./keys";
-import { STRUCTURES, Structure } from "./model";
+import { STRUCTURE_GROUPS, STRUCTURES, Structure } from "./model";
 import { Theme, colorsOf, themeName, themeOptions } from "./styles";
 
 export interface PanelActions {
@@ -25,6 +25,7 @@ export interface PanelActions {
   resetAll: () => void;
   setStructure: (s: Structure) => void;
   setTheme: (t: Theme) => void;
+  editBranchSettings: () => void;
   toggleAutoAlign: () => void;
   togglePause: () => void;
   shortcut: (...actions: KeyAction[]) => string; // the actions' shortcuts as the user reads them, "" when they have none
@@ -85,7 +86,7 @@ export function themeTitle(t: Theme): DocumentFragment {
 
 type Key =
   | "newMap" | "child" | "sibling" | "summary" | "boundary" | "relation" | "callout" | "note" | "highlight" | "edit" | "remove"
-  | "copy" | "paste" | "duplicate" | "promote" | "demote" | "fold" | "layout" | "theme" | "pause" | "more";
+  | "copy" | "paste" | "duplicate" | "promote" | "demote" | "fold" | "layout" | "theme" | "branches" | "pause" | "more";
 
 /**
  * Floating control bar docked on an Excalidraw view. On desktop every action has its button; on phones and tablets
@@ -148,7 +149,8 @@ export class FloatingPanel {
     button(gl, "demote", "indent-increase", level("Demote under the topic above", "away from"), a.demote);
     const g4 = group();
     button(g4, "fold", "chevrons-down-up", () => withHint(this.state?.collapsed ? "Expand" : "Collapse", a.shortcut("toggleFold")), a.toggleFold);
-    button(g4, "layout", "sliders-horizontal", "Layout settings", (b) => {
+    button(g4, "branches", "git-branch", "分支设置（连接路径、线型、终点、粗细与颜色）", a.editBranchSettings);
+    button(g4, "layout", "sliders-horizontal", "画布结构和自动对齐设置", (b) => {
       const menu = new Menu();
       this.layoutItems(menu);
       this.showMenu(menu, b);
@@ -183,14 +185,20 @@ export class FloatingPanel {
   private layoutItems(menu: Menu) {
     const a = this.a;
     const l = this.state?.layout ?? null;
-    menu.addItem((i) => i.setTitle(l ? "Structure" : "Structure (select a topic of the map)").setIsLabel(true));
-    for (const [s, name] of Object.entries(STRUCTURES) as [Structure, string][])
-      menu.addItem((i) => i.setTitle(name).setChecked(l?.structure === s).setDisabled(!l).onClick(() => a.setStructure(s)));
+    menu.addItem((i) => i.setTitle(l ? "画布结构" : "画布结构（请先选择导图主题）").setIsLabel(true));
+    for (const [groupIndex, group] of STRUCTURE_GROUPS.entries()) {
+      if (groupIndex > 0) menu.addSeparator();
+      menu.addItem((i) => i.setTitle(group.label).setIsLabel(true));
+      for (const s of group.structures) {
+        const name = STRUCTURES[s];
+        menu.addItem((i) => i.setTitle(name).setChecked(l?.structure === s).setDisabled(!l).onClick(() => a.setStructure(s)));
+      }
+    }
     menu.addSeparator();
-    menu.addItem((i) => i.setTitle("Auto-align").setChecked(!!l?.autoAlign).setDisabled(!l).onClick(a.toggleAutoAlign));
+    menu.addItem((i) => i.setTitle("自动对齐").setChecked(!!l?.autoAlign).setDisabled(!l).onClick(a.toggleAutoAlign));
     menu.addSeparator();
-    menu.addItem((i) => i.setTitle("Reset layout").setIcon("rotate-ccw").setDisabled(!!l?.autoAlign).onClick(a.reset));
-    menu.addItem((i) => i.setTitle("Reset all").setIcon("eraser").onClick(a.resetAll));
+    menu.addItem((i) => i.setTitle("重置布局").setIcon("rotate-ccw").setDisabled(!!l?.autoAlign).onClick(a.reset));
+    menu.addItem((i) => i.setTitle("重置全部样式").setIcon("eraser").onClick(a.resetAll));
   }
 
   /** The ⋯ menu of the compact bar: clipboard, levels, collapse, layout and pause. Paused, only Resume. */
@@ -210,6 +218,7 @@ export class FloatingPanel {
     item("Add callout", "message-square", !!s?.calloutable, a.addCallout);
     item(s?.noted ? "Edit note" : "Add note", "sticky-note", !!s?.node, a.editNote);
     item(s?.highlighted ? "Remove highlight" : "Highlight", "highlighter", !!s?.highlightable, a.toggleHighlight);
+    item("分支设置", "git-branch", !!s?.layout, a.editBranchSettings);
     menu.addSeparator();
     item("Promote to the parent's level", "indent-decrease", !!s?.promote, a.promote);
     item("Demote under the topic above", "indent-increase", !!s?.demote, a.demote);
@@ -275,6 +284,7 @@ export class FloatingPanel {
       if (b) b.disabled = !enabled;
     };
     for (const k of ["newMap", "paste", "layout", "theme", "pause", "more"] as Key[]) set(k, true);
+    set("branches", !!s.layout);
     set("child", s.node);
     set("sibling", s.node && !s.root && !s.summary);
     set("summary", s.siblings);

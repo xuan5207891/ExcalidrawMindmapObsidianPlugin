@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import type { LNode, PlacedInfo } from "../src/layout.ts";
 import {
   BOUNDARY_PAD, BRACE_GAP, BRACE_W, CALLOUT_GAP, RELATION_GAP, ROOT_H_GAP, TAIL_HALF, TAIL_INSET, TITLE_INSET, TITLE_OVERLAP, H_GAP, SUMMARY_GAP, V_GAP, V_GAP_L1, computeLayout, dropsOnto,
-  calloutBox, findFreeSpot, fitToText, relationBend, relationPoints, tailPoints, updateOffsets,
+  calloutBox, branchAxisForStructure, computeCanvasLayout, edgePointsAuto, findFreeSpot, fitToText, relationBend, relationPoints, tailPoints, updateOffsets,
 } from "../src/layout.ts";
 
 const node = (id: string, side: "R" | "L" | null, children: LNode[] = []): LNode => ({ id, side, children });
@@ -287,4 +287,128 @@ test("main topics go beyond a callout wider than the central topic", () => {
   const { boxes: b } = computeLayout(root, sizes, zero, { x: 0, y: 0 });
   assert.equal(b.get("a")!.x, 150 + ROOT_H_GAP);
   assert.equal(b.get("l")!.x + 100, -150 - ROOT_H_GAP);
+});
+
+
+test("each XMind canvas family lays out every visible node without overlaps", () => {
+  const tree = node("r", null, [
+    node("a", "R", [node("a1", "R", [node("a1x", "R")]), node("a2", "R")]),
+    node("b", "L", [node("b1", "L"), node("b2", "L")]),
+    node("c", "R", [node("c1", "R")]),
+  ]);
+  const structures = [
+    "logicRight", "logicLeft", "braceRight", "braceLeft", "orgDown", "orgUp", "treeRight", "treeLeft",
+    "timelineHorizontal", "timelineVertical", "fishboneLeft", "fishboneRight", "matrix", "treeTable",
+  ] as const;
+  const baseline = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "balanced").boxes;
+  const expected = new Set(["r", "a", "a1", "a1x", "a2", "b", "b1", "b2", "c", "c1"]);
+  const overlaps = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+    a.x < b.x + b.w - 0.01 && b.x < a.x + a.w - 0.01 && a.y < b.y + b.h - 0.01 && b.y < a.y + a.h - 0.01;
+
+  for (const structure of structures) {
+    const boxes = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, structure).boxes;
+    assert.deepEqual(new Set(boxes.keys()), expected, `${structure} should position each visible topic exactly once`);
+    assert.notDeepEqual([...boxes], [...baseline], `${structure} should not silently use balanced-map positions`);
+    const placed = [...boxes.entries()];
+    for (let i = 0; i < placed.length; i++) for (let j = i + 1; j < placed.length; j++) {
+      assert.equal(overlaps(placed[i][1], placed[j][1]), false, `${structure} overlaps ${placed[i][0]} and ${placed[j][0]}`);
+    }
+  }
+});
+
+test("special structures keep the established annotation-aware layout as a fallback", () => {
+  const branch = node("a", "R", [node("a1", "R")]);
+  branch.callout = "callout";
+  const tree = node("r", null, [branch]);
+  const sizes = (id: string) => id === "callout" ? { w: 80, h: 20 } : size();
+  const oldLayout = computeLayout(tree, sizes, zero, { x: 0, y: 0 });
+  const special = computeCanvasLayout(tree, sizes, zero, { x: 0, y: 0 }, "orgDown");
+  assert.deepEqual(special.boxes, oldLayout.boxes);
+  assert.deepEqual(special.callouts, oldLayout.callouts);
+});
+
+test("a manual offset on a branch moves its whole subtree only once", () => {
+  const tree = node("r", null, [node("a", "R", [node("a1", "R", [node("a1x", "R")])])]);
+  const plain = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "logicRight").boxes;
+  const moved = computeCanvasLayout(tree, size, (id) => id === "a" ? { x: 17, y: -23 } : zero(), { x: 0, y: 0 }, "logicRight").boxes;
+  for (const id of ["a", "a1", "a1x"]) {
+    assert.equal(moved.get(id)!.x - plain.get(id)!.x, 17);
+    assert.equal(moved.get(id)!.y - plain.get(id)!.y, -23);
+  }
+});
+
+test("left/right and up/down structure variants mirror their matching layouts", () => {
+  const tree = node("r", null, [node("a", "R", [node("a1", "R")]), node("b", "L", [node("b1", "L"), node("b2", "L")])]);
+  const right = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "logicRight").boxes;
+  const left = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "logicLeft").boxes;
+  for (const id of right.keys()) {
+    assert.equal(left.get(id)!.x, -right.get(id)!.x - right.get(id)!.w, `horizontal mirror: ${id}`);
+    assert.equal(left.get(id)!.y, right.get(id)!.y, `horizontal mirror y: ${id}`);
+  }
+  const down = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "orgDown").boxes;
+  const up = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "orgUp").boxes;
+  for (const id of down.keys()) {
+    assert.equal(up.get(id)!.y, -down.get(id)!.y - down.get(id)!.h, `vertical mirror: ${id}`);
+    assert.equal(up.get(id)!.x, down.get(id)!.x, `vertical mirror x: ${id}`);
+  }
+});
+
+test("fishbone head directions mirror around the central topic", () => {
+  const tree = node("r", null, [
+    node("cause-a", "R", [node("a1", "R", [node("a1x", "R")]), node("a2", "R")]),
+    node("cause-b", "R", [node("b1", "R")]),
+  ]);
+  const leftHead = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "fishboneLeft").boxes;
+  const rightHead = computeCanvasLayout(tree, size, zero, { x: 0, y: 0 }, "fishboneRight").boxes;
+  for (const id of leftHead.keys()) {
+    assert.equal(rightHead.get(id)!.x, -leftHead.get(id)!.x - leftHead.get(id)!.w, `fishbone mirror: ${id}`);
+    assert.equal(rightHead.get(id)!.y, leftHead.get(id)!.y, `fishbone mirror y: ${id}`);
+  }
+});
+
+test("vertical layout connectors attach to the facing top and bottom edges", () => {
+  const anchors = edgePointsAuto({ x: 0, y: 0, w: 100, h: 40 }, { x: 30, y: 120, w: 100, h: 40 });
+  assert.deepEqual(anchors.startFixedPoint, [0.5, 1]);
+  assert.deepEqual(anchors.endFixedPoint, [0.5, 0]);
+  assert.deepEqual(anchors.start, { x: 50, y: 40 });
+  assert.deepEqual(anchors.end, { x: 80, y: 120 });
+});
+
+
+test("horizontal mind-map branches keep side anchors even when many siblings make dy dominant", () => {
+  const { start: centerStart, end: centerEnd } = edgePointsAuto(
+    { x: 0, y: 0, w: 100, h: 40 },
+    { x: 170, y: 520, w: 100, h: 40 },
+    branchAxisForStructure("balanced", 1),
+  );
+  assert.deepEqual(centerStart, { x: 100, y: 20 });
+  assert.deepEqual(centerEnd, { x: 170, y: 540 });
+  // The old coordinate-only heuristic flips this tall branch to top/bottom anchors.
+  assert.deepEqual(edgePointsAuto(
+    { x: 0, y: 0, w: 100, h: 40 },
+    { x: 170, y: 520, w: 100, h: 40 },
+  ).startFixedPoint, [0.5, 1]);
+  assert.deepEqual(edgePointsAuto(
+    { x: 0, y: 0, w: 100, h: 40 },
+    { x: 170, y: 520, w: 100, h: 40 },
+    "horizontal",
+  ).startFixedPoint, [1, 0.5]);
+  assert.deepEqual(edgePointsAuto(
+    { x: 0, y: 0, w: 100, h: 40 },
+    { x: -170, y: -520, w: 100, h: 40 },
+    "horizontal",
+  ).startFixedPoint, [0, 0.5]);
+});
+
+test("connector axes follow each XMind layout rather than the branch count", () => {
+  assert.equal(branchAxisForStructure("balanced", 1), "horizontal");
+  assert.equal(branchAxisForStructure("logicRight", 9), "horizontal");
+  assert.equal(branchAxisForStructure("orgDown", 1), "vertical");
+  assert.equal(branchAxisForStructure("timelineHorizontal", 1), "horizontal");
+  assert.equal(branchAxisForStructure("timelineHorizontal", 2), "vertical");
+  assert.equal(branchAxisForStructure("timelineVertical", 1), "vertical");
+  assert.equal(branchAxisForStructure("timelineVertical", 2), "horizontal");
+  assert.equal(branchAxisForStructure("fishboneRight", 1), "horizontal");
+  assert.equal(branchAxisForStructure("fishboneRight", 2), "vertical");
+  assert.equal(branchAxisForStructure("fishboneRight", 3), "horizontal");
 });

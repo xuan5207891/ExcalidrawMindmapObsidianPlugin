@@ -308,6 +308,279 @@ export function computeLayout(
   return { boxes, braces, boundaries, callouts };
 }
 
+
+export type CanvasStructure =
+  | "balanced" | "clockwise" | "free" | "right" | "left"
+  | "logicRight" | "logicLeft" | "braceRight" | "braceLeft"
+  | "orgDown" | "orgUp" | "treeRight" | "treeLeft"
+  | "timelineHorizontal" | "timelineVertical" | "fishboneLeft" | "fishboneRight"
+  | "matrix" | "treeTable";
+
+const SPECIAL_STRUCTURES = new Set<CanvasStructure>([
+  "logicRight", "logicLeft", "braceRight", "braceLeft", "orgDown", "orgUp", "treeRight", "treeLeft",
+  "timelineHorizontal", "timelineVertical", "fishboneLeft", "fishboneRight", "matrix", "treeTable",
+]);
+
+/** Layout for the selected XMind canvas structure. Legacy maps keep the mature mind-map layout. */
+export function computeCanvasLayout(
+  tree: LNode,
+  size: (id: string) => Size,
+  offset: (id: string) => Vec,
+  rootCenter: Vec,
+  structure: CanvasStructure,
+): Layout {
+  if (!SPECIAL_STRUCTURES.has(structure)) return computeLayout(tree, size, offset, rootCenter);
+
+  // The specialized layouts currently operate on the topic hierarchy only. Retain the existing
+  // robust annotation layout whenever a map uses summaries, boundaries, or callouts rather than
+  // silently moving those decorations to unrelated positions.
+  const hasAnnotations = (n: LNode): boolean =>
+    !!(n.summaries?.length || n.boundaries?.length || n.callout) || n.children.some(hasAnnotations);
+  if (hasAnnotations(tree)) return computeLayout(tree, size, offset, rootCenter);
+
+  const root = shown(tree);
+  const boxes = new Map<string, Box>();
+  const braces = new Map<string, Brace>();
+  const boundaries = new Map<string, { frame: Box; title: Box }>();
+  const callouts = new Map<string, Box>();
+  const dims = (n: LNode) => size(n.id);
+  const children = (n: LNode) => n.folded ? [] : n.children;
+  const gap = (depth: number) => depth === 1 ? ROOT_H_GAP : H_GAP;
+  const rootSize = dims(root);
+  const rootBox: Box = { x: rootCenter.x - rootSize.w / 2, y: rootCenter.y - rootSize.h / 2, ...rootSize };
+  boxes.set(root.id, rootBox);
+  const ownOffset = (id: string): Vec => offset(id);
+  const moved = (b: Box, o: Vec): Box => ({ ...b, x: b.x + o.x, y: b.y + o.y });
+
+  /** Place a horizontal hierarchy; child subtrees are stacked and centered on their parent. */
+  const horizontalMeasure = new Map<string, number>();
+  const measureHorizontal = (n: LNode, depth: number): number => {
+    const kids = children(n);
+    const total = kids.reduce((sum, c) => sum + measureHorizontal(c, depth + 1), 0) + Math.max(0, kids.length - 1) * vGap(depth + 1);
+    const span = Math.max(dims(n).h, total);
+    horizontalMeasure.set(n.id, span);
+    return span;
+  };
+  const horizontalExtent = new Map<string, number>();
+  const measureHorizontalExtent = (n: LNode, depth: number): number => {
+    const kids = children(n);
+    const extent = dims(n).w + (kids.length ? gap(depth) + Math.max(...kids.map((c) => measureHorizontalExtent(c, depth + 1))) : 0);
+    horizontalExtent.set(n.id, extent);
+    return extent;
+  };
+  const placeHorizontal = (n: LNode, box: Box, direction: "R" | "L", depth: number) => {
+    const placed = moved(box, ownOffset(n.id));
+    boxes.set(n.id, placed);
+    const kids = children(n);
+    if (!kids.length) return;
+    const total = kids.reduce((sum, c) => sum + horizontalMeasure.get(c.id)!, 0) + vGap(depth + 1) * (kids.length - 1);
+    let y = placed.y + placed.h / 2 - total / 2;
+    for (const c of kids) {
+      const cs = dims(c);
+      const span = horizontalMeasure.get(c.id)!;
+      const x = direction === "R" ? placed.x + placed.w + gap(depth) : placed.x - gap(depth) - cs.w;
+      const cb = { x, y: y + span / 2 - cs.h / 2, ...cs };
+      placeHorizontal(c, cb, direction, depth + 1);
+      y += span + vGap(depth + 1);
+    }
+  };
+
+  /** Place a vertical hierarchy; child subtrees sit side-by-side below/above their parent. */
+  const verticalMeasure = new Map<string, number>();
+  const verticalHeight = new Map<string, number>();
+  const measureVertical = (n: LNode, depth: number): number => {
+    const kids = children(n);
+    const total = kids.reduce((sum, c) => sum + measureVertical(c, depth + 1), 0) + vGap(depth + 1) * (kids.length - 1);
+    const span = Math.max(dims(n).w, total);
+    const height = dims(n).h + (kids.length ? gap(depth) + Math.max(...kids.map((c) => verticalHeight.get(c.id)!)) : 0);
+    verticalMeasure.set(n.id, span);
+    verticalHeight.set(n.id, height);
+    return span;
+  };
+  const placeVertical = (n: LNode, box: Box, direction: "D" | "U", depth: number) => {
+    const placed = moved(box, ownOffset(n.id));
+    boxes.set(n.id, placed);
+    const kids = children(n);
+    if (!kids.length) return;
+    const total = kids.reduce((sum, c) => sum + verticalMeasure.get(c.id)!, 0) + vGap(depth + 1) * (kids.length - 1);
+    let x = placed.x + placed.w / 2 - total / 2;
+    for (const c of kids) {
+      const cs = dims(c);
+      const span = verticalMeasure.get(c.id)!;
+      const y = direction === "D" ? placed.y + placed.h + gap(depth) : placed.y - gap(depth) - cs.h;
+      const cb = { x: x + span / 2 - cs.w / 2, y, ...cs };
+      placeVertical(c, cb, direction, depth + 1);
+      x += span + vGap(depth + 1);
+    }
+  };
+
+  const placeRootChildHorizontal = (direction: "R" | "L") => {
+    const kids = children(root);
+    for (const c of kids) measureHorizontal(c, 1);
+    const total = kids.reduce((sum, c) => sum + horizontalMeasure.get(c.id)!, 0) + vGap(1) * (kids.length - 1);
+    let y = rootBox.y + rootBox.h / 2 - total / 2;
+    for (const c of kids) {
+      const cs = dims(c);
+      const span = horizontalMeasure.get(c.id)!;
+      const x = direction === "R" ? rootBox.x + rootBox.w + ROOT_H_GAP : rootBox.x - ROOT_H_GAP - cs.w;
+      placeHorizontal(c, { x, y: y + span / 2 - cs.h / 2, ...cs }, direction, 1);
+      y += span + vGap(1);
+    }
+  };
+  const placeRootChildVertical = (direction: "D" | "U") => {
+    const kids = children(root);
+    for (const c of kids) measureVertical(c, 1);
+    const total = kids.reduce((sum, c) => sum + verticalMeasure.get(c.id)!, 0) + vGap(1) * (kids.length - 1);
+    let x = rootBox.x + rootBox.w / 2 - total / 2;
+    for (const c of kids) {
+      const cs = dims(c);
+      const span = verticalMeasure.get(c.id)!;
+      const y = direction === "D" ? rootBox.y + rootBox.h + ROOT_H_GAP : rootBox.y - ROOT_H_GAP - cs.h;
+      placeVertical(c, { x: x + span / 2 - cs.w / 2, y, ...cs }, direction, 1);
+      x += span + vGap(1);
+    }
+  };
+
+  if (["logicRight", "braceRight", "treeRight"].includes(structure)) placeRootChildHorizontal("R");
+  else if (["logicLeft", "braceLeft", "treeLeft"].includes(structure)) placeRootChildHorizontal("L");
+  else if (structure === "orgDown") placeRootChildVertical("D");
+  else if (structure === "orgUp") placeRootChildVertical("U");
+  else if (structure === "timelineHorizontal" || structure === "timelineVertical") {
+    const horizontal = structure === "timelineHorizontal";
+    const kids = children(root);
+    // Each milestone gets an exclusive slot sized for its full subtree; details branch off the axis.
+    if (horizontal) {
+      for (const c of kids) measureVertical(c, 1);
+      let x = rootBox.x + rootBox.w + ROOT_H_GAP;
+      for (const c of kids) {
+        const cs = dims(c), span = verticalMeasure.get(c.id)!;
+        const slot = Math.max(cs.w, span);
+        const box = { x: x + slot / 2 - cs.w / 2, y: rootCenter.y - cs.h / 2, ...cs };
+        placeVertical(c, box, "D", 1);
+        x += slot + H_GAP;
+      }
+    } else {
+      for (const c of kids) measureHorizontal(c, 1);
+      let y = rootBox.y + rootBox.h + ROOT_H_GAP;
+      for (const c of kids) {
+        const cs = dims(c), span = horizontalMeasure.get(c.id)!;
+        const slot = Math.max(cs.h, span);
+        const box = { x: rootCenter.x - cs.w / 2, y: y + slot / 2 - cs.h / 2, ...cs };
+        placeHorizontal(c, box, "R", 1);
+        y += slot + V_GAP_L1;
+      }
+    }
+  } else if (structure === "fishboneLeft" || structure === "fishboneRight") {
+    const direction: "R" | "L" = structure === "fishboneLeft" ? "R" : "L";
+    const kids = children(root);
+    // Root is the fish head. Main causes lie on the backbone; their causes alternate above/below it.
+    let cursor = direction === "R" ? rootBox.x + rootBox.w + ROOT_H_GAP : rootBox.x - ROOT_H_GAP;
+    for (const c of kids) {
+      const cs = dims(c);
+      const categoryX = direction === "R" ? cursor : cursor - cs.w;
+      const category = { x: categoryX, y: rootCenter.y - cs.h / 2, ...cs };
+      const placedCategory = moved(category, ownOffset(c.id));
+      boxes.set(c.id, placedCategory);
+      const causes = children(c);
+      for (const cause of causes) {
+        measureHorizontal(cause, 2);
+        measureHorizontalExtent(cause, 2);
+      }
+      const up = causes.filter((_, i) => i % 2 === 0);
+      const down = causes.filter((_, i) => i % 2 === 1);
+      for (const [list, sign] of [[up, -1], [down, 1]] as const) {
+        let y = placedCategory.y + placedCategory.h / 2 + sign * (cs.h / 2 + V_GAP_L1);
+        for (const cause of list) {
+          const s = dims(cause);
+          const x = direction === "R" ? placedCategory.x + placedCategory.w + H_GAP : placedCategory.x - H_GAP - s.w;
+          const b = { x, y: sign < 0 ? y - s.h : y, ...s };
+          placeHorizontal(cause, b, direction, 2);
+          y += s.h + V_GAP;
+        }
+      }
+      const causeWidth = causes.reduce((w, cause) => Math.max(w, horizontalExtent.get(cause.id) ?? dims(cause).w), 0);
+      const advance = Math.max(cs.w, cs.w + (causes.length ? H_GAP + causeWidth : 0)) + H_GAP;
+      cursor += direction === "R" ? advance : -advance;
+    }
+  } else if (structure === "matrix") {
+    const kids = children(root);
+    for (const c of kids) measureVertical(c, 1);
+    if (kids.length) {
+      const cols = Math.ceil(Math.sqrt(kids.length));
+      const rows = Math.ceil(kids.length / cols);
+      const widths = Array.from({ length: cols }, (_, col) => Math.max(...kids.filter((_, i) => i % cols === col).map((c) => verticalMeasure.get(c.id)!)));
+      const heights = Array.from({ length: rows }, (_, row) => Math.max(...kids.slice(row * cols, (row + 1) * cols).map((c) => verticalHeight.get(c.id)!)));
+      const gridW = widths.reduce((a, b) => a + b, 0) + H_GAP * (cols - 1);
+      let y = rootBox.y + rootBox.h + ROOT_H_GAP;
+      const colX: number[] = [];
+      let x = rootCenter.x - gridW / 2;
+      for (const w of widths) { colX.push(x); x += w + H_GAP; }
+      let i = 0;
+      for (let row = 0; row < rows; row++) {
+        for (let col = 0; col < cols && i < kids.length; col++, i++) {
+          const c = kids[i], cs = dims(c);
+          const box = { x: colX[col] + widths[col] / 2 - cs.w / 2, y, ...cs };
+          placeVertical(c, box, "D", 1);
+        }
+        y += heights[row] + V_GAP_L1;
+      }
+    }
+  } else if (structure === "treeTable") {
+    // A single aligned row per topic, with indentation preserving the hierarchy.
+    const rowGap = V_GAP_L1;
+    let y = rootBox.y + rootBox.h + rowGap;
+    const row = (n: LNode, depth: number, inherited: Vec) => {
+      for (const c of children(n)) {
+        const s = dims(c);
+        const d = ownOffset(c.id);
+        const o = { x: inherited.x + d.x, y: inherited.y + d.y };
+        const b = moved({ x: rootBox.x + depth * 32, y, ...s }, o);
+        boxes.set(c.id, b);
+        y += s.h + rowGap;
+        row(c, depth + 1, o);
+      }
+    };
+    row(root, 1, { x: 0, y: 0 });
+  }
+  return { boxes, braces, boundaries, callouts };
+}
+
+export type ConnectorAxis = "auto" | "horizontal" | "vertical";
+
+/**
+ * The intended connector axis is a property of the layout, not the distance between topics.
+ * Choosing the nearest edge from dx/dy made tall maps flip some horizontal branches onto the
+ * top/bottom of the root as sibling count grew, which produced the wrong XMind-style fan-out.
+ */
+export function branchAxisForStructure(structure: CanvasStructure, depth: number): ConnectorAxis {
+  if (["balanced", "clockwise", "free", "right", "left", "logicRight", "logicLeft", "braceRight", "braceLeft", "treeRight", "treeLeft"].includes(structure)) {
+    return "horizontal";
+  }
+  if (structure === "orgDown" || structure === "orgUp" || structure === "treeTable") return "vertical";
+  if (structure === "timelineHorizontal") return depth === 1 ? "horizontal" : "vertical";
+  if (structure === "timelineVertical") return depth === 1 ? "vertical" : "horizontal";
+  if (structure === "fishboneLeft" || structure === "fishboneRight") return depth === 2 ? "vertical" : "horizontal";
+  if (structure === "matrix") return depth === 1 ? "auto" : "vertical";
+  return "auto";
+}
+
+/** Geometric connector anchors; layout structures keep their intended axis as sibling counts change. */
+export function edgePointsAuto(
+  parent: Box,
+  child: Box,
+  axis: ConnectorAxis = "auto",
+): { start: Vec; end: Vec; startFixedPoint: [number, number]; endFixedPoint: [number, number] } {
+  const dx = child.x + child.w / 2 - (parent.x + parent.w / 2);
+  const dy = child.y + child.h / 2 - (parent.y + parent.h / 2);
+  const horizontal = axis === "horizontal" || (axis === "auto" && Math.abs(dx) >= Math.abs(dy));
+  const right = dx >= 0;
+  const down = dy >= 0;
+  const startFixedPoint: [number, number] = horizontal ? [right ? 1 : 0, 0.5] : [0.5, down ? 1 : 0];
+  const endFixedPoint: [number, number] = horizontal ? [right ? 0 : 1, 0.5] : [0.5, down ? 0 : 1];
+  const point = (b: Box, p: [number, number]): Vec => ({ x: b.x + b.w * p[0], y: b.y + b.h * p[1] });
+  return { start: point(parent, startFixedPoint), end: point(child, endFixedPoint), startFixedPoint, endFixedPoint };
+}
+
 /**
  * Position and width of a topic sized to its text. The edge toward its parent stays put: the left edge on the
  * right side, the right edge on the left side, and the central topic (no side) grows evenly both ways.

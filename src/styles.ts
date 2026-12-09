@@ -1,5 +1,6 @@
 // Default node styles per depth. Applied when a node is created, layout never restyles existing nodes.
 
+import type { BranchEnd, BranchPath, LegacyBranchWidth } from "./branches";
 import type { NodeData, PlainLook, Structure } from "./model";
 
 export interface Branch { stroke: string; fill: string; }
@@ -265,10 +266,21 @@ export function setArrows(v: boolean) {
 
 export const connectorArrowhead = () => (arrows ? "arrow" : null);
 
-/** Structure, auto-align and theme of new maps; also from the plugin settings. */
-export interface MapDefaults { structure: Structure; autoAlign: boolean; theme: Theme; }
+/** Structure, branch appearance, auto-align and theme of new maps; also from the plugin settings. */
+export interface MapDefaults {
+  structure: Structure;
+  connector: BranchPath;
+  edgeArrow: BranchEnd;
+  edgeWidth: LegacyBranchWidth;
+  rainbow: boolean;
+  branchColor: string;
+  autoAlign: boolean;
+  theme: Theme;
+}
 
-let mapDefaults: MapDefaults = { structure: "balanced", autoAlign: true, theme: CUSTOM_THEME };
+let mapDefaults: MapDefaults = {
+  structure: "balanced", connector: "bezier", edgeArrow: "none", edgeWidth: "medium", rainbow: true, branchColor: DEFAULT_COLORS.branches[0].stroke, autoAlign: true, theme: CUSTOM_THEME,
+};
 
 
 export function setMapDefaults(d: MapDefaults) {

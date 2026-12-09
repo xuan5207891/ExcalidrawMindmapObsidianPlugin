@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { CUSTOM_THEME, DEFAULT_COLORS, HIGHLIGHT_WIDTH, colorsOf, highlightStyle, mergeColors, parseThemes, presetColors, setUserThemes, themeIn, styleFor, themeOptions, themesToJson, uniqueName } from "../src/styles.ts";
+import { CUSTOM_THEME, DEFAULT_COLORS, HIGHLIGHT_WIDTH, colorsOf, highlightStyle, mergeColors, parseThemes, presetColors, setUserThemes, themeIn, styleFor, themeOptions, themesToJson, uniqueName, newMapDefaults } from "../src/styles.ts";
+
+test("new maps start with the XMind-style branch line defaults", () => {
+  assert.deepEqual(newMapDefaults(), {
+    structure: "balanced", connector: "bezier", edgeArrow: "none", edgeWidth: "medium", rainbow: true,
+    branchColor: DEFAULT_COLORS.branches[0].stroke, autoAlign: true, theme: CUSTOM_THEME,
+  });
+});
 
 test("missing or broken colors get their defaults, and the old single relationship color is used for both", () => {
   const c = mergeColors({ central: { text: "#123456", border: 5 }, relationship: "#abcdef", branches: [{ stroke: "#111111" }] });

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { El } from "../src/excalidraw.ts";
-import { KEY, balancedSplit, boundaryData, buildMap, calloutData, isHidden, nodeData, orderLine, rangesIn, rootIdOf, structureOf, titleData } from "../src/model.ts";
+import { KEY, STRUCTURES, STRUCTURE_GROUPS, balancedSplit, boundaryData, buildMap, calloutData, isHidden, nodeData, orderLine, rangesIn, rootIdOf, structureOf, titleData } from "../src/model.ts";
 
 const el = (id: string, data: object, extra: Partial<El> = {}): El =>
   ({ id, type: "rectangle", x: 0, y: 0, width: 10, height: 10, customData: { [KEY]: data }, ...extra });
@@ -72,6 +72,12 @@ const shown = (els: El[]) => {
   return { R: ids("R"), L: ids("L"), map };
 };
 
+test("the canvas menu groups every available structure in Chinese", () => {
+  assert.deepEqual(STRUCTURE_GROUPS.map((group) => group.label), ["思维导图", "逻辑图", "括号图", "组织架构图", "树形图", "时间轴", "鱼骨图", "矩阵图", "树形表格"]);
+  assert.deepEqual(STRUCTURE_GROUPS.flatMap((group) => group.structures).sort(), Object.keys(STRUCTURES).sort());
+  assert.equal(STRUCTURES.matrix, "二维矩阵");
+  assert.equal(STRUCTURES.treeTable, "多列树形表格");
+});
 test("a map without a structure, or with an unknown one, is free and keeps the stored sides", () => {
   for (const s of [undefined, "spiral"]) {
     const { R, L, map } = shown(mains(s, ["L", "R", "L"]));
@@ -169,4 +175,12 @@ test("a callout without its topic, a second one, one on a summary and a tail wit
   const map = buildMap(els, "r")!;
   assert.deepEqual([...map.callouts.keys()], ["a"]);
   assert.deepEqual(map.strayCallouts.map((e) => e.id).sort(), ["c2", "c3", "c4", "t"]);
+});
+
+
+test("directional layouts fix main topics to their requested side", () => {
+  for (const [structure, side] of [["logicLeft", "L"], ["braceLeft", "L"], ["treeLeft", "L"], ["fishboneRight", "L"], ["logicRight", "R"], ["orgDown", "R"], ["fishboneLeft", "R"]] as const) {
+    const map = buildMap(mains(structure, ["R", "L"]), "r")!;
+    assert.deepEqual(map.root.children.map((n) => n.side), [side, side], structure);
+  }
 });

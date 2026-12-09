@@ -42,11 +42,16 @@ With **Auto-align** on, every topic keeps its automatic place, evenly spaced. Dr
 
 Each map has its own structure, chosen from the panel's layout settings or with the command "Change structure of the mind map". It applies to the map of the selected topic; when the drawing has only one map, nothing needs to be selected.
 
-- **Balanced**: main topics are split evenly between the right and left side, clockwise from the top right, like XMind's balanced map. A boundary or summary of main topics keeps them on one side, even if that leaves the sides a topic or two apart. Drag a main topic across the central topic and it moves to that side, trading places with a topic there to keep the balance.
-- **Free**: each main topic stays on the side you put it on. Drag a main topic across the central topic to move it to the other side; it stays there.
-- **Right** and **Left**: all main topics on one side.
+- **Mind Map**: **Balanced** and **Clockwise** distribute the main topics across both sides; **Two-sided (manual)** keeps each topic on the side where you put it; **Right** and **Left** put all main topics on one side. Balanced/clockwise order is kept when moving, reordering, and exporting the outline.
+- **Logic Chart** and **Brace Map**: right- or left-facing hierarchical layouts.
+- **Org Chart**: top-down or bottom-up hierarchy.
+- **Tree Chart**: right- or left-facing hierarchy.
+- **Timeline**: horizontal or vertical milestone ordering.
+- **Fishbone**: the result/topic is the left or right head; cause groups extend along the spine, with sub-causes alternating above and below.
+- **Matrix**: first-level topics are laid out in a grid inferred from their order.
+- **Tree Table**: topics become vertically aligned, indented hierarchy rows.
 
-New maps get the structure set in the settings. Maps made before version 1.2 are free.
+新建导图使用设置中选择的结构；旧版导图保留自由布局。各结构复用插件现有主题树：矩阵图会按一级主题自动排成网格，但目前不提供可编辑的行/列标题和单元格字段；树形表格显示缩进层级行，目前不提供独立属性列。括号图使用括号形分支连线和左右层级布局，并非 XMind 原生括号分组。专用结构有对应默认连线（如逻辑/组织图圆角折线、鱼骨/时间轴直线），也可在“分支设置”中切换七种连线路径。含摘要、边界框或标注的导图会保留原有完整标注布局。
 
 ### 🧩 Summaries, boundaries and relationships
 
